@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from PIL import Image, ImageTk, ImageDraw
-from timer_logic import TimerEngine, duration_text, export_report
+from timer_logic import MAX_BLOCK_MINUTES, TimerEngine, duration_text, export_report
 from cycle_log import DailyCycleLog, STATE_LABELS, STATUS_LABELS, PAUSED_STATES, parse, export_cycles
 
 try:
@@ -30,6 +30,7 @@ ASSET_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 BG = "#1c1c1c"
 FG = "white"
 GREEN = "#4CAF50"
+APP_NAME = "تایمر بلوک"
 
 
 class WorkRestTimer(tk.Tk):
@@ -48,7 +49,7 @@ class WorkRestTimer(tk.Tk):
         self.last_tray_title = None
         self.current_page = "work"
         self.settings_window = None
-        self.title("تایمر پیشرفته + اکسل")
+        self.title(APP_NAME)
         self.geometry("380x600")
         self.resizable(False, False)
         self.configure(bg=BG)
@@ -60,10 +61,15 @@ class WorkRestTimer(tk.Tk):
             pass
         try:
             settings = self.load_settings()
-            self.engine = TimerEngine(settings.get("history"), settings.get("session"))
+            self.engine = TimerEngine(settings.get("history"), settings.get("session"), settings.get("block_durations"))
             self.paused_mode = (settings.get("session") or {}).get("paused_mode")
             if self.paused_mode not in ("work", "rest"):
-                self.paused_mode = "rest" if self.engine.rest_remaining > 0 else "work" if self.engine.is_overtime or self.engine.work_remaining < 3600 else None
+                if self.engine.rest_remaining > 0:
+                    self.paused_mode = "rest"
+                elif self.engine.work_started:
+                    self.paused_mode = "work"
+                else:
+                    self.paused_mode = None
             self.cycles = DailyCycleLog(settings.get("daily_cycles"), dt.datetime.now(), self.paused_mode)
         except Exception as error:
             messagebox.showerror("خطای اطلاعات", f"خواندن اطلاعات قبلی ممکن نشد؛ فایل‌ها حفظ شدند.\n{error}", parent=self)
@@ -100,7 +106,7 @@ class WorkRestTimer(tk.Tk):
         try:
             with self.settings_path.open(encoding="utf-8-sig") as stream:
                 settings = json.load(stream)
-            TimerEngine(settings.get("history"), settings.get("session"))
+            TimerEngine(settings.get("history"), settings.get("session"), settings.get("block_durations"))
             DailyCycleLog.validate(settings.get("daily_cycles"))
             return settings
         except (ValueError, TypeError, AttributeError, KeyError):
@@ -109,7 +115,7 @@ class WorkRestTimer(tk.Tk):
                 raise
             with backup.open(encoding="utf-8-sig") as stream:
                 settings = json.load(stream)
-            TimerEngine(settings.get("history"), settings.get("session"))
+            TimerEngine(settings.get("history"), settings.get("session"), settings.get("block_durations"))
             DailyCycleLog.validate(settings.get("daily_cycles"))
             # Keep the broken original for inspection before recovering the backup.
             stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -199,7 +205,9 @@ class WorkRestTimer(tk.Tk):
         work = self.engine.overtime if self.engine.is_overtime else self.engine.work_remaining
         self.time_labels["work"].config(text=duration_text(work), fg=FG)
         self.overtime_plus_label.config(text="+" if self.engine.is_overtime else "")
-        rest_display = 900 if self.engine.rest_cycle == 0 and self.engine.rest_remaining == 0 else self.engine.rest_remaining
+        rest_display = self.engine.rest_remaining
+        if self.engine.rest_cycle == 0 and rest_display == 0:
+            rest_display = self.engine.next_rest_duration
         self.time_labels["rest"].config(text=duration_text(rest_display))
         self.time_labels["total"].config(text=duration_text(row["total"]))
         self.time_labels["total_rest"].config(text=duration_text(row["rest"]))
@@ -211,7 +219,7 @@ class WorkRestTimer(tk.Tk):
         else:
             self.status_label.place_forget()
         if self.tray:
-            tray_title = f"Work & Rest | {self.engine.mode or 'Paused'} | {duration_text(work if self.engine.mode == 'work' else self.engine.rest_remaining)}"
+            tray_title = f"{APP_NAME} | {self.engine.mode or 'Paused'} | {duration_text(work if self.engine.mode == 'work' else self.engine.rest_remaining)}"
             if tray_title != self.last_tray_title:
                 self.tray.title = tray_title
                 self.last_tray_title = tray_title
@@ -235,7 +243,7 @@ class WorkRestTimer(tk.Tk):
             self.play_alarm()
             if self.tray:
                 try:
-                    self.tray.notify("Work finished" if "work_finished" in events else "Rest finished", "Work & Rest")
+                    self.tray.notify("پایان بلوک کار" if "work_finished" in events else "پایان بلوک استراحت", APP_NAME)
                 except Exception:
                     pass
 
@@ -318,8 +326,9 @@ class WorkRestTimer(tk.Tk):
         self.advance()
         session = self.engine.session()
         session["paused_mode"] = self.paused_mode
-        settings = {"version": 3, "alarm_sound": self.alarm_sound_path,
+        settings = {"version": 4, "alarm_sound": self.alarm_sound_path,
                     "history": self.engine.history, "session": session,
+                    "block_durations": self.engine.block_durations,
                     "daily_cycles": self.cycles.snapshot(closed=closing),
                     "minimize_to_tray": self.minimize_to_tray.get()}
         temporary = self.settings_path.with_suffix(".json.tmp")
@@ -399,10 +408,13 @@ class WorkRestTimer(tk.Tk):
         window = self.settings_window = tk.Toplevel(self, bg=popup_bg)
         window.title("تنظیمات")
         pos_x = self.winfo_x() + self.winfo_width() // 2 - 175
-        pos_y = self.winfo_y() + self.winfo_height() // 2 - 200
-        window.geometry(f"350x400+{pos_x}+{pos_y}")
+        pos_y = self.winfo_y() + self.winfo_height() // 2 - 245
+        window.geometry(f"+{pos_x}+{pos_y}")
+        window.minsize(350, 0)
         window.transient(self)
         window.grab_set()
+        self.add_block_settings(window, popup_bg)
+        ttk.Separator(window, orient="horizontal").pack(fill="x", pady=10, padx=20)
         tk.Label(window, text="تنظیمات صدا", bg=popup_bg, fg=GREEN,
                  font=("Segoe UI", 12, "bold")).pack(pady=(10, 5))
         self.sound_label = tk.Label(window, text=Path(self.alarm_sound_path).name if self.alarm_sound_path else "انتخاب نشده",
@@ -425,7 +437,44 @@ class WorkRestTimer(tk.Tk):
                      font=("Segoe UI", 10)).pack(side="left")
             tk.Label(row, text=duration_text(values["total"]), bg=popup_bg, fg=color,
                      font=("Segoe UI", 10, "bold")).pack(side="right")
-        ttk.Button(window, text="امکانات بیشتر...", command=self.open_more_options).place(x=240, y=85, width=100, height=28)
+        ttk.Button(window, text="امکانات بیشتر...", command=self.open_more_options).pack(pady=(5, 10))
+
+    def add_block_settings(self, window, popup_bg):
+        fields = tk.Frame(window, bg=popup_bg)
+        fields.pack(fill="x", padx=20, pady=(10, 0))
+        fields.columnconfigure(0, weight=1)
+        durations = self.engine.block_durations
+        work = tk.StringVar(window, value=str(durations["work_minutes"]))
+        rests = tk.StringVar(window, value="، ".join(map(str, durations["rest_minutes"])))
+        for row, (label, value) in enumerate((
+            ("بلوک کار (دقیقه)", work),
+            ("بلوک‌های استراحت (دقیقه)", rests),
+        )):
+            ttk.Entry(fields, textvariable=value, width=18).grid(row=row, column=0, sticky="ew", pady=3)
+            tk.Label(fields, text=label, bg=popup_bg, fg=FG).grid(row=row, column=1, sticky="e", padx=(10, 0))
+        tk.Label(window, text="مدت‌های استراحت را با ویرگول جدا کنید تا به‌ترتیب تکرار شوند.",
+                 bg=popup_bg, fg="#cccccc", wraplength=310).pack(padx=20, pady=(3, 0))
+        feedback = tk.Label(window, bg=popup_bg, fg=GREEN, wraplength=310)
+
+        def save_blocks():
+            work_text = work.get().strip()
+            rest_values = [value.strip() for value in rests.get().replace("،", ",").split(",")]
+            try:
+                if not all(value.isdecimal() for value in (work_text, *rest_values)):
+                    raise ValueError
+                self.advance()
+                self.engine.configure_blocks(int(work_text), [int(value) for value in rest_values])
+            except ValueError:
+                feedback.config(text=f"برای هر بلوک یک عدد صحیح از ۱ تا {MAX_BLOCK_MINUTES} وارد کنید.", fg="#ff9999")
+                return
+            self.dirty = True
+            saved = self.save_settings(show_errors=True)
+            self.refresh()
+            feedback.config(text="مدت بلوک‌ها ذخیره شد." if saved else "ذخیرهٔ مدت بلوک‌ها انجام نشد.",
+                            fg=GREEN if saved else "#ff9999")
+
+        ttk.Button(window, text="ذخیرهٔ مدت بلوک‌ها", command=save_blocks).pack(pady=(5, 0))
+        feedback.pack(padx=20)
 
     def open_more_options(self):
         popup_bg = "#2b2b2b"
@@ -703,7 +752,7 @@ class WorkRestTimer(tk.Tk):
                     pystray.MenuItem("Show timer / نمایش", lambda icon, item: self.commands.put("show"), default=True),
                     pystray.MenuItem("Pause / توقف", lambda icon, item: self.commands.put("pause")),
                     pystray.MenuItem("Exit / خروج کامل", lambda icon, item: self.commands.put("exit")))
-                self.tray = pystray.Icon("work_rest_timer", picture, "Work & Rest Timer", menu)
+                self.tray = pystray.Icon("block_timer", picture, APP_NAME, menu)
                 self.tray.run_detached()
             except Exception as error:
                 if self.tray:

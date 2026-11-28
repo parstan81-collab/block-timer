@@ -4,6 +4,19 @@ import datetime as dt
 import math
 from pathlib import Path
 
+DEFAULT_WORK_MINUTES = 60
+DEFAULT_REST_MINUTES = (15, 30)
+MAX_BLOCK_MINUTES = 1440
+
+
+def validate_block_durations(work_minutes, rest_minutes):
+    if not isinstance(rest_minutes, (list, tuple)) or not rest_minutes:
+        raise ValueError("At least one rest duration is required")
+    for minutes in (work_minutes, *rest_minutes):
+        if type(minutes) is not int or not 1 <= minutes <= MAX_BLOCK_MINUTES:
+            raise ValueError("Block durations must be whole minutes in range")
+    return {"work_minutes": work_minutes, "rest_minutes": tuple(rest_minutes)}
+
 
 def duration_text(seconds):
     seconds = max(0, int(float(seconds) + 0.000001))
@@ -28,16 +41,39 @@ def normalize_history(history):
 
 
 class TimerEngine:
-    def __init__(self, history=None, session=None):
+    def __init__(self, history=None, session=None, block_durations=None):
         self.history = normalize_history(history or {})
         session = session or {}
-        self.work_remaining = max(0, float(session.get("work_remaining", 3600)))
+        durations = {} if block_durations is None else block_durations
+        self.block_durations = validate_block_durations(
+            durations.get("work_minutes", DEFAULT_WORK_MINUTES),
+            durations.get("rest_minutes", DEFAULT_REST_MINUTES),
+        )
+        self.work_remaining = max(0, float(session.get("work_remaining", self.work_duration)))
         self.overtime = max(0, float(session.get("overtime", 0)))
         self.rest_remaining = max(0, float(session.get("rest_remaining", 0)))
         self.rest_cycle = max(0, int(session.get("rest_cycle", 0)))
         self.is_overtime = bool(session.get("is_overtime", False))
+        self.work_started = bool(session.get(
+            "work_started",
+            session.get("paused_mode") == "work" or self.is_overtime or self.work_remaining != self.work_duration,
+        ))
         self.mode = None
         self.last_update = None
+
+    @property
+    def work_duration(self):
+        return self.block_durations["work_minutes"] * 60
+
+    @property
+    def next_rest_duration(self):
+        minutes = self.block_durations["rest_minutes"]
+        return minutes[self.rest_cycle % len(minutes)] * 60
+
+    def configure_blocks(self, work_minutes, rest_minutes):
+        self.block_durations = validate_block_durations(work_minutes, rest_minutes)
+        if not self.work_started:
+            self.work_remaining = self.work_duration
 
     def daily(self, day):
         return self.history.get(day, {"total": 0, "overtime": 0, "rest": 0})
@@ -85,6 +121,8 @@ class TimerEngine:
         self.advance(now)
         self.mode = mode
         self.last_update = now
+        if mode == "work":
+            self.work_started = True
 
     def pause(self, now):
         events = self.advance(now)
@@ -94,17 +132,18 @@ class TimerEngine:
 
     def begin_rest(self, now):
         self.pause(now)
-        self.work_remaining = 3600
+        self.work_remaining = self.work_duration
+        self.work_started = False
         self.overtime = 0
         self.is_overtime = False
-        self.rest_remaining = 900 if self.rest_cycle % 2 == 0 else 1800
+        self.rest_remaining = self.next_rest_duration
         self.rest_cycle += 1
         self.start("rest", now)
 
     def session(self):
         # Restart paused: time while the program was closed is never charged.
         return {key: getattr(self, key) for key in
-                ("work_remaining", "overtime", "rest_remaining", "rest_cycle", "is_overtime")}
+                ("work_remaining", "work_started", "overtime", "rest_remaining", "rest_cycle", "is_overtime")}
 
 
 HEADERS = ["تاریخ", "کار مجموع", "میزان اضافه کاری", "استراحت مجموع"]
