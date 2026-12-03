@@ -78,6 +78,18 @@ class TimerEngine:
     def daily(self, day):
         return self.history.get(day, {"total": 0, "overtime": 0, "rest": 0})
 
+    def add_manual_work(self, day, hours, minutes):
+        date = dt.date.fromisoformat(day)
+        if day != date.isoformat() or date > dt.date.today():
+            raise ValueError("Choose today or an earlier date (YYYY-MM-DD)")
+        if type(hours) is not int or type(minutes) is not int:
+            raise ValueError("Use whole hours and minutes")
+        if not (0 <= hours <= 24 and 0 <= minutes < 60 and 0 < hours * 60 + minutes <= 1440):
+            raise ValueError("Enter between one minute and 24 hours")
+        seconds = hours * 3600 + minutes * 60
+        self.history.setdefault(day, self.daily(day))["total"] += seconds
+        return seconds
+
     def record(self, start, end, key):
         """Split a half-open interval [start, end) at each local midnight."""
         while start < end:

@@ -414,6 +414,9 @@ class WorkRestTimer(tk.Tk):
         window.transient(self)
         window.grab_set()
         self.add_block_settings(window, popup_bg)
+        history_labels = {}
+        ttk.Button(window, text="افزودن دستی زمان کار",
+                   command=lambda: self.open_manual_work(window, history_labels)).pack(pady=(8, 0))
         ttk.Separator(window, orient="horizontal").pack(fill="x", pady=10, padx=20)
         tk.Label(window, text="تنظیمات صدا", bg=popup_bg, fg=GREEN,
                  font=("Segoe UI", 12, "bold")).pack(pady=(10, 5))
@@ -435,9 +438,76 @@ class WorkRestTimer(tk.Tk):
             color = FG if index else "#FFC107"
             tk.Label(row, text=day if index else "امروز", bg=popup_bg, fg=color,
                      font=("Segoe UI", 10)).pack(side="left")
-            tk.Label(row, text=duration_text(values["total"]), bg=popup_bg, fg=color,
-                     font=("Segoe UI", 10, "bold")).pack(side="right")
+            history_labels[day] = tk.Label(row, text=duration_text(values["total"]), bg=popup_bg, fg=color,
+                                           font=("Segoe UI", 10, "bold"))
+            history_labels[day].pack(side="right")
         ttk.Button(window, text="امکانات بیشتر...", command=self.open_more_options).pack(pady=(5, 10))
+
+    def open_manual_work(self, parent, history_labels):
+        popup_bg = "#2b2b2b"
+        window = tk.Toplevel(parent, bg=popup_bg)
+        window.title("افزودن دستی زمان کار")
+        window.transient(parent)
+        window.resizable(False, False)
+        window.grab_set()
+
+        def close():
+            window.destroy()
+            parent.grab_set()
+
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.bind("<Escape>", lambda event: close())
+        fields = tk.Frame(window, bg=popup_bg)
+        fields.pack(fill="x", padx=20, pady=(14, 4))
+        date = tk.StringVar(window, value=dt.date.today().isoformat())
+        hours = tk.StringVar(window, value="0")
+        minutes = tk.StringVar(window, value="0")
+        for row, (label, value) in enumerate((
+            ("تاریخ میلادی (YYYY-MM-DD)", date), ("ساعت", hours), ("دقیقه", minutes),
+        )):
+            ttk.Entry(fields, textvariable=value, width=15).grid(row=row, column=0, sticky="ew", pady=4)
+            tk.Label(fields, text=label, bg=popup_bg, fg=FG).grid(row=row, column=1, sticky="e", padx=(12, 0))
+        feedback = tk.Label(window, bg=popup_bg, wraplength=295)
+
+        def save():
+            digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+            day = date.get().strip().translate(digits)
+            try:
+                date_value = dt.date.fromisoformat(day)
+                if day != date_value.isoformat() or date_value > dt.date.today():
+                    raise ValueError
+            except ValueError:
+                feedback.config(text="تاریخ امروز یا قبل را با قالب YYYY-MM-DD وارد کنید.", fg="#ff9999")
+                return
+            try:
+                duration = [value.get().strip() or "0" for value in (hours, minutes)]
+                if not all(value.isdecimal() for value in duration):
+                    raise ValueError
+                had_history = day in self.engine.history
+                seconds = self.engine.add_manual_work(day, *map(int, duration))
+            except ValueError:
+                feedback.config(text="زمان را از ۱ دقیقه تا ۲۴ ساعت وارد کنید. دقیقه باید بین ۰ و ۵۹ باشد.",
+                                fg="#ff9999")
+                return
+            if not self.save_settings():
+                values = self.engine.history[day]
+                values["total"] -= seconds
+                if not had_history and not any(values.values()):
+                    del self.engine.history[day]
+                feedback.config(text="ذخیره انجام نشد. مجوز پوشهٔ برنامه را بررسی کنید.", fg="#ff9999")
+                return
+            if day in history_labels:
+                history_labels[day].config(text=duration_text(self.engine.daily(day)["total"]))
+            self.refresh()
+            hours.set("0")
+            minutes.set("0")
+            feedback.config(text=f"{duration_text(seconds)} به کار مجموع روز {day} اضافه شد.", fg=GREEN)
+
+        buttons = tk.Frame(window, bg=popup_bg)
+        buttons.pack(pady=(6, 0))
+        ttk.Button(buttons, text="ثبت زمان", command=save).pack(side="right", padx=4)
+        ttk.Button(buttons, text="بستن", command=close).pack(side="right", padx=4)
+        feedback.pack(padx=16, pady=(4, 10))
 
     def add_block_settings(self, window, popup_bg):
         fields = tk.Frame(window, bg=popup_bg)
